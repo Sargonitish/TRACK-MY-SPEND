@@ -30,6 +30,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptUnconfirmedPayment();
+      if (mounted) {
+        context.read<SpendStore>().checkForUpdates();
+      }
     });
   }
 

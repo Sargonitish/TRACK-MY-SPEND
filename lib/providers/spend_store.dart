@@ -4,7 +4,9 @@ import 'package:spendtrack/models/category.dart';
 import 'package:spendtrack/models/expense.dart';
 import 'package:spendtrack/models/user_profile.dart';
 import 'package:spendtrack/services/backup_service.dart';
+import 'package:spendtrack/services/budget_calculator.dart';
 import 'package:spendtrack/services/database_service.dart';
+import 'package:spendtrack/services/update_service.dart';
 
 class SpendStore extends ChangeNotifier {
   SpendStore({required DatabaseService db}) : _database = db;
@@ -24,6 +26,7 @@ class SpendStore extends ChangeNotifier {
   List<Expense> _recentExpenses = <Expense>[];
   List<Expense> _pendingExpenses = <Expense>[];
   Map<String, int> _monthCategoryTotalsPaise = <String, int>{};
+  Map<String, String> _upiCategoryMap = <String, String>{};
   int _todayTotalPaise = 0;
   int _weekTotalPaise = 0;
   int _monthTotalPaise = 0;
@@ -32,12 +35,22 @@ class SpendStore extends ChangeNotifier {
   bool _isLoading = true;
   String? _activePendingExpenseId;
   String? _activePendingQrUri;
+  AppUpdateInfo? _availableUpdate;
+  String _installedVersionLabel = 'v1.0.0';
 
   List<SpendCategory> get categories => List.unmodifiable(_categories);
   List<Expense> get recentExpenses => List.unmodifiable(_recentExpenses);
   List<Expense> get pendingExpenses => List.unmodifiable(_pendingExpenses);
   Map<String, int> get monthCategoryTotalsPaise =>
       Map.unmodifiable(_monthCategoryTotalsPaise);
+  Map<String, String> get upiCategoryMap => Map.unmodifiable(_upiCategoryMap);
+
+  String? rememberedCategoryIdForUpi(String upiId) {
+    final normalized = DatabaseService.normalizeUpiId(upiId);
+    final catId = _upiCategoryMap[normalized];
+    if (catId == null) return null;
+    return categoryById(catId) != null ? catId : null;
+  }
   int get todayTotalPaise => _todayTotalPaise;
   int get weekTotalPaise => _weekTotalPaise;
   int get monthTotalPaise => _monthTotalPaise;
@@ -46,6 +59,15 @@ class SpendStore extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get activePendingExpenseId => _activePendingExpenseId;
   String? get activePendingQrUri => _activePendingQrUri;
+  AppUpdateInfo? get availableUpdate => _availableUpdate;
+  String get installedVersionLabel => _installedVersionLabel;
+
+  SafeToSpendInfo? get safeToSpendToday =>
+      BudgetCalculator.computeSafeToSpendToday(
+        monthlyBudgetPaise: _profile.monthlyBudgetPaise,
+        monthConfirmedPaise: _monthTotalPaise,
+        now: DateTime.now(),
+      );
 
   /// Active budget alerts (80% warning and 100% exceeded) for the current month.
   List<BudgetAlert> get activeBudgetAlerts {
@@ -127,6 +149,7 @@ class SpendStore extends ChangeNotifier {
       name: prefs.getString(_kUserNameKey) ?? '',
       monthlyBudgetPaise: prefs.getInt(_kMonthlyBudgetPaiseKey),
     );
+    _installedVersionLabel = await UpdateService.getInstalledVersionLabel();
 
     await refresh();
   }
@@ -152,6 +175,7 @@ class SpendStore extends ChangeNotifier {
       _database.getConfirmedTotalPaiseBetween(startOfWeek, startOfNextWeek),
       _database.getConfirmedTotalPaiseBetween(startOfMonth, startOfNextMonth),
       _database.getConfirmedCategoryTotalsBetween(startOfMonth, startOfNextMonth),
+      _database.getAllUpiCategoryMappings(),
     ]);
 
     _categories = results[0] as List<SpendCategory>;
@@ -161,8 +185,16 @@ class SpendStore extends ChangeNotifier {
     _weekTotalPaise = results[4] as int;
     _monthTotalPaise = results[5] as int;
     _monthCategoryTotalsPaise = results[6] as Map<String, int>;
+    _upiCategoryMap = results[7] as Map<String, String>;
     _isLoading = false;
     notifyListeners();
+  }
+
+  Future<AppUpdateInfo?> checkForUpdates() async {
+    final update = await UpdateService.checkForUpdate();
+    _availableUpdate = update;
+    notifyListeners();
+    return update;
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -210,6 +242,7 @@ class SpendStore extends ChangeNotifier {
     await _database.replaceAllData(
       categories: backup.categories,
       expenses: backup.expenses,
+      upiCategoryMap: backup.upiCategoryMap,
     );
     await updateProfile(
       name: backup.profile.name,
@@ -325,6 +358,7 @@ class SpendStore extends ChangeNotifier {
     } else {
       await _database.insertExpense(expense);
     }
+    await _database.rememberCategoryForUpiId(upiId, categoryId);
 
     _activePendingExpenseId = expense.id;
     _activePendingQrUri = rawQrUri;
@@ -351,6 +385,12 @@ class SpendStore extends ChangeNotifier {
 
   Future<void> updateExpense(Expense expense) async {
     await _database.updateExpense(expense);
+    if (expense.upiId != null && expense.upiId!.trim().isNotEmpty) {
+      await _database.rememberCategoryForUpiId(
+        expense.upiId!,
+        expense.categoryId,
+      );
+    }
     await refresh();
   }
 

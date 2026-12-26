@@ -5,12 +5,14 @@ import 'package:spendtrack/models/expense.dart';
 import 'package:spendtrack/providers/spend_store.dart';
 import 'package:spendtrack/screens/add_expense_screen.dart';
 import 'package:spendtrack/screens/scan_pay_screen.dart';
+import 'package:spendtrack/services/budget_calculator.dart';
 import 'package:spendtrack/services/currency_formatter.dart';
 import 'package:spendtrack/theme/app_tokens.dart';
 import 'package:spendtrack/widgets/budget_banner.dart';
 import 'package:spendtrack/widgets/category_sheet.dart';
 import 'package:spendtrack/widgets/empty_state.dart';
 import 'package:spendtrack/widgets/expense_tile.dart';
+import 'package:spendtrack/widgets/update_dialog.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -161,12 +163,75 @@ class _HomeScreenState extends State<HomeScreen> {
                         AppSpacing.xxl,
                       ),
                       children: <Widget>[
+                        // In-app update notification banner (shown when a newer GitHub release exists)
+                        if (store.availableUpdate != null) ...<Widget>[
+                          Container(
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(AppRadius.md),
+                              border: Border.all(
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.system_update_outlined,
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        'Update available (${store.availableUpdate!.displayVersion})',
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                          color: theme
+                                              .colorScheme.onPrimaryContainer,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Tap to install. Your existing data stays safe.',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                          color: theme
+                                              .colorScheme.onPrimaryContainer,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.md,
+                                    ),
+                                  ),
+                                  onPressed: () => UpdateDialog.show(
+                                    context,
+                                    update: store.availableUpdate!,
+                                  ),
+                                  child: const Text('Update'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                        ],
+
                         // Hero summary card
                         _SpendSummaryCard(
                           todayPaise: store.todayTotalPaise,
                           weekPaise: store.weekTotalPaise,
                           monthPaise: store.monthTotalPaise,
                           monthlyBudgetPaise: store.profile.monthlyBudgetPaise,
+                          safeToSpend: store.safeToSpendToday,
                         ),
 
                         // Budget 80% / 100% alerts
@@ -316,12 +381,14 @@ class _SpendSummaryCard extends StatelessWidget {
     required this.weekPaise,
     required this.monthPaise,
     this.monthlyBudgetPaise,
+    this.safeToSpend,
   });
 
   final int todayPaise;
   final int weekPaise;
   final int monthPaise;
   final int? monthlyBudgetPaise;
+  final SafeToSpendInfo? safeToSpend;
 
   @override
   Widget build(BuildContext context) {
@@ -419,6 +486,53 @@ class _SpendSummaryCard extends StatelessWidget {
                   color: progressColor,
                 ),
               ),
+              if (safeToSpend != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.md),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceTonal,
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Safe to spend today',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: theme.colorScheme.onSurface,
+                              ),
+                            ),
+                            Text(
+                              safeToSpend!.isOverBudget
+                                  ? 'Over monthly budget by ${CurrencyFormatter.formatPaise(safeToSpend!.overBudgetByPaise)}'
+                                  : '${CurrencyFormatter.formatPaise(safeToSpend!.remainingMonthPaise)} left across ${safeToSpend!.daysLeftIncludingToday} ${safeToSpend!.daysLeftIncludingToday == 1 ? 'day' : 'days'} (incl. today)',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Text(
+                        CurrencyFormatter.formatPaise(
+                          safeToSpend!.safeTodayPaise,
+                        ),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: progressColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ],
         ),

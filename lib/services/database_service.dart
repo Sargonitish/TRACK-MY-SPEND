@@ -9,7 +9,7 @@ class DatabaseService {
     this.customPath,
   }) : _factory = factory ?? databaseFactory;
 
-  static const int kDatabaseVersion = 1;
+  static const int kDatabaseVersion = 2;
   static const String kDatabaseName = 'spendtrack.db';
   static const String kFallbackCategoryId = 'other';
 
@@ -128,6 +128,8 @@ class DatabaseService {
       'CREATE INDEX idx_expenses_status ON expenses (status)',
     );
 
+    await _createUpiCategoryMapTable(db);
+
     final batch = db.batch();
     for (final cat in defaultCategories) {
       batch.insert('categories', cat.toMap());
@@ -135,13 +137,37 @@ class DatabaseService {
     await batch.commit(noResult: true);
   }
 
+  Future<void> _createUpiCategoryMapTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS upi_category_map (
+        upiId TEXT PRIMARY KEY,
+        categoryId TEXT NOT NULL,
+        updatedAt INTEGER NOT NULL,
+        FOREIGN KEY (categoryId) REFERENCES categories (id) ON DELETE CASCADE
+      )
+    ''');
+  }
+
   /// Versioned migration entry point so future schema changes preserve user data.
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     for (var nextVersion = oldVersion + 1;
         nextVersion <= newVersion;
         nextVersion++) {
-      // Future migrations will be added here by target version:
-      // if (nextVersion == 2) { ... }
+      if (nextVersion == 2) {
+        await _createUpiCategoryMapTable(db);
+        // Backfill from existing expenses using the most recent expense per UPI ID.
+        await db.execute('''
+          INSERT OR REPLACE INTO upi_category_map (upiId, categoryId, updatedAt)
+          SELECT LOWER(TRIM(e.upiId)), e.categoryId, e.dateTime
+          FROM expenses e
+          WHERE e.upiId IS NOT NULL AND TRIM(e.upiId) != ''
+            AND e.dateTime = (
+              SELECT MAX(e2.dateTime)
+              FROM expenses e2
+              WHERE LOWER(TRIM(e2.upiId)) = LOWER(TRIM(e.upiId))
+            )
+        ''');
+      }
     }
   }
 
@@ -199,6 +225,12 @@ class DatabaseService {
     await db.transaction((txn) async {
       await txn.update(
         'expenses',
+        <String, Object?>{'categoryId': fallback.id},
+        where: 'categoryId = ?',
+        whereArgs: <Object?>[categoryId],
+      );
+      await txn.update(
+        'upi_category_map',
         <String, Object?>{'categoryId': fallback.id},
         where: 'categoryId = ?',
         whereArgs: <Object?>[categoryId],
@@ -399,10 +431,63 @@ class DatabaseService {
     return result;
   }
 
-  /// Atomically replaces all categories and expenses (used for backup restore).
+  // -------------------- UPI Category Memory --------------------
+
+  static String normalizeUpiId(String upiId) => upiId.trim().toLowerCase();
+
+  Future<void> rememberCategoryForUpiId(
+    String upiId,
+    String categoryId,
+  ) async {
+    final normalized = normalizeUpiId(upiId);
+    if (normalized.isEmpty) return;
+    final db = await database;
+    await db.insert(
+      'upi_category_map',
+      <String, Object?>{
+        'upiId': normalized,
+        'categoryId': categoryId,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<String?> getRememberedCategoryForUpiId(String upiId) async {
+    final normalized = normalizeUpiId(upiId);
+    if (normalized.isEmpty) return null;
+    final db = await database;
+    final rows = await db.query(
+      'upi_category_map',
+      columns: <String>['categoryId'],
+      where: 'upiId = ?',
+      whereArgs: <Object?>[normalized],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['categoryId'] as String?;
+  }
+
+  Future<Map<String, String>> getAllUpiCategoryMappings() async {
+    final db = await database;
+    final rows = await db.query('upi_category_map');
+    final result = <String, String>{};
+    for (final row in rows) {
+      final upiId = row['upiId'] as String?;
+      final categoryId = row['categoryId'] as String?;
+      if (upiId != null && categoryId != null) {
+        result[upiId] = categoryId;
+      }
+    }
+    return result;
+  }
+
+  /// Atomically replaces all categories, expenses, and UPI category mappings
+  /// (used for backup restore).
   Future<void> replaceAllData({
     required List<SpendCategory> categories,
     required List<Expense> expenses,
+    Map<String, String> upiCategoryMap = const <String, String>{},
   }) async {
     if (categories.isEmpty) {
       throw ArgumentError('At least one category is required.');
@@ -412,8 +497,10 @@ class DatabaseService {
     final fallbackId = validCatIds.contains(kFallbackCategoryId)
         ? kFallbackCategoryId
         : categories.first.id;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
 
     await db.transaction((txn) async {
+      await txn.delete('upi_category_map');
       await txn.delete('expenses');
       await txn.delete('categories');
 
@@ -427,13 +514,30 @@ class DatabaseService {
             : exp.copyWith(categoryId: fallbackId);
         await txn.insert('expenses', safeExp.toMap());
       }
+      for (final entry in upiCategoryMap.entries) {
+        final normalized = normalizeUpiId(entry.key);
+        if (normalized.isEmpty) continue;
+        final safeCat =
+            validCatIds.contains(entry.value) ? entry.value : fallbackId;
+        await txn.insert(
+          'upi_category_map',
+          <String, Object?>{
+            'upiId': normalized,
+            'categoryId': safeCat,
+            'updatedAt': nowMs,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     });
   }
 
-  /// Atomically clears all expenses and resets categories back to the 7 defaults.
+  /// Atomically clears all expenses, UPI mappings, and resets categories back
+  /// to the 7 defaults.
   Future<void> clearAllData() async {
     final db = await database;
     await db.transaction((txn) async {
+      await txn.delete('upi_category_map');
       await txn.delete('expenses');
       await txn.delete('categories');
       for (final cat in defaultCategories) {

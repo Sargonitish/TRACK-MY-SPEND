@@ -54,6 +54,7 @@ class _ScanPayScreenState extends State<ScanPayScreen>
   bool _handlingScan = false;
 
   late String _selectedCategoryId;
+  bool _usedRememberedCategory = false;
   String? _amountError;
   List<InstalledUpiApp> _installedApps = <InstalledUpiApp>[];
   bool _loadingApps = false;
@@ -130,6 +131,15 @@ class _ScanPayScreenState extends State<ScanPayScreen>
 
   void _applyQrData(UpiQrData qr) {
     _qrData = qr;
+    _usedRememberedCategory = false;
+    if (widget.initialCategoryId == null) {
+      final remembered =
+          context.read<SpendStore>().rememberedCategoryIdForUpi(qr.upiId);
+      if (remembered != null) {
+        _selectedCategoryId = remembered;
+        _usedRememberedCategory = true;
+      }
+    }
     if (qr.hasFixedAmount) {
       _amountController.text =
           CurrencyFormatter.paiseToInputString(qr.fixedAmountPaise!);
@@ -689,7 +699,20 @@ class _ScanPayScreenState extends State<ScanPayScreen>
             const SizedBox(height: AppSpacing.lg),
 
             // Category selector
-            Text('Category', style: theme.textTheme.titleSmall),
+            Row(
+              children: <Widget>[
+                Text('Category', style: theme.textTheme.titleSmall),
+                const Spacer(),
+                if (_usedRememberedCategory)
+                  Text(
+                    'Remembered for this UPI ID',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: AppSpacing.sm),
             SizedBox(
               height: 44,
@@ -713,7 +736,10 @@ class _ScanPayScreenState extends State<ScanPayScreen>
                     ),
                     label: Text(cat.name),
                     onSelected: (_) {
-                      setState(() => _selectedCategoryId = cat.id);
+                      setState(() {
+                        _selectedCategoryId = cat.id;
+                        _usedRememberedCategory = false;
+                      });
                     },
                   );
                 },

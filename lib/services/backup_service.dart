@@ -24,23 +24,26 @@ class SpendTrackBackup {
     required this.profile,
     required this.categories,
     required this.expenses,
+    this.upiCategoryMap = const <String, String>{},
   });
 
   final int version;
   final UserProfile profile;
   final List<SpendCategory> categories;
   final List<Expense> expenses;
+  final Map<String, String> upiCategoryMap;
 }
 
 class BackupService {
   BackupService._();
 
-  static const int kBackupFormatVersion = 1;
+  static const int kBackupFormatVersion = 2;
 
   static String encodeBackupJson({
     required UserProfile profile,
     required List<SpendCategory> categories,
     required List<Expense> expenses,
+    Map<String, String> upiCategoryMap = const <String, String>{},
   }) {
     final payload = <String, Object?>{
       'app': 'SpendTrack',
@@ -49,6 +52,7 @@ class BackupService {
       'profile': profile.toJson(),
       'categories': categories.map((c) => c.toMap()).toList(),
       'expenses': expenses.map((e) => e.toMap()).toList(),
+      'upiCategoryMap': upiCategoryMap,
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -102,11 +106,22 @@ class BackupService {
               ))
           .toList();
 
+      final rawUpiMap = decoded['upiCategoryMap'];
+      final upiCategoryMap = <String, String>{};
+      if (rawUpiMap is Map<String, dynamic>) {
+        rawUpiMap.forEach((key, value) {
+          if (value is String && key.trim().isNotEmpty) {
+            upiCategoryMap[key] = value;
+          }
+        });
+      }
+
       return SpendTrackBackup(
         version: rawVersion,
         profile: profile,
         categories: categories,
         expenses: expenses,
+        upiCategoryMap: upiCategoryMap,
       );
     } on BackupException {
       rethrow;
@@ -121,11 +136,13 @@ class BackupService {
     required UserProfile profile,
     required List<SpendCategory> categories,
     required List<Expense> expenses,
+    Map<String, String> upiCategoryMap = const <String, String>{},
   }) async {
     final jsonString = encodeBackupJson(
       profile: profile,
       categories: categories,
       expenses: expenses,
+      upiCategoryMap: upiCategoryMap,
     );
     final dir = await getTemporaryDirectory();
     final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());

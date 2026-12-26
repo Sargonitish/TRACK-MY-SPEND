@@ -5,6 +5,7 @@ import 'package:spendtrack/providers/spend_store.dart';
 import 'package:spendtrack/services/backup_service.dart';
 import 'package:spendtrack/services/currency_formatter.dart';
 import 'package:spendtrack/theme/app_tokens.dart';
+import 'package:spendtrack/widgets/update_dialog.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -19,6 +20,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       TextEditingController();
   bool _initialized = false;
   bool _busyBackup = false;
+  bool _checkingUpdate = false;
 
   @override
   void didChangeDependencies() {
@@ -151,6 +153,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         profile: store.profile,
         categories: store.categories,
         expenses: allExpenses,
+        upiCategoryMap: store.upiCategoryMap,
       );
     } catch (error) {
       if (mounted) {
@@ -225,6 +228,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
     } finally {
       if (mounted) setState(() => _busyBackup = false);
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final update = await context.read<SpendStore>().checkForUpdates();
+      if (!mounted) return;
+      if (update != null) {
+        await UpdateDialog.show(context, update: update);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('SpendTrack is up to date.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -437,6 +460,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     onPressed: _confirmClearAll,
                     icon: const Icon(Icons.delete_forever_outlined),
                     label: const Text('Clear all data'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: AppSpacing.lg),
+
+          // App updates
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text('App updates', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'Installed version: ${store.installedVersionLabel}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  OutlinedButton.icon(
+                    onPressed: _checkingUpdate ? null : _checkForUpdates,
+                    icon: _checkingUpdate
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.system_update_outlined),
+                    label: Text(
+                      _checkingUpdate
+                          ? 'Checking for updates...'
+                          : 'Check for updates',
+                    ),
                   ),
                 ],
               ),

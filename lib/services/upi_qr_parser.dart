@@ -99,7 +99,10 @@ class UpiQrParser {
     // Remove any empty `am=` parameter (e.g. `am=&` or trailing `&am=`) so the
     // UPI app never sees duplicate `am` keys.
     var baseUri = qr.rawUri
-        .replaceAll(RegExp(r'([?&])am=(?=&|$)', caseSensitive: false), r'$1')
+        .replaceAllMapped(
+          RegExp(r'([?&])am=(?=&|$)', caseSensitive: false),
+          (m) => m.group(1) ?? '',
+        )
         .replaceAll('?&', '?')
         .replaceAll('&&', '&');
     if (baseUri.endsWith('&') || baseUri.endsWith('?')) {

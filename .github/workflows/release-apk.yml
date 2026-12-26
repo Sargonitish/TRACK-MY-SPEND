@@ -1,0 +1,106 @@
+name: Build and Release SpendTrack APK
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze and test
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Decode Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
+            echo "ERROR: Missing Android signing secrets. Configure all 4 secrets in GitHub Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/spendtrack-release.jks
+          cat <<EOF > android/key.properties
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=spendtrack-release.jks
+          EOF
+
+      - name: Compute release version and build number
+        id: version
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          CLEAN_TAG="${TAG_NAME#v}"
+          CLEAN_TAG="${CLEAN_TAG#V}"
+          BASE_VERSION="${CLEAN_TAG%%+*}"
+
+          if [[ "$CLEAN_TAG" == *"+"* ]]; then
+            BUILD_NUMBER="${CLEAN_TAG#*+}"
+          else
+            PUBSPEC_BUILD=$(grep '^version:' pubspec.yaml | sed -nE 's/^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+([0-9]+).*/\1/p')
+            RUN_BUILD=$((100 + GITHUB_RUN_NUMBER))
+            if [ -n "$PUBSPEC_BUILD" ] && [ "$PUBSPEC_BUILD" -gt "$RUN_BUILD" ]; then
+              BUILD_NUMBER="$PUBSPEC_BUILD"
+            else
+              BUILD_NUMBER="$RUN_BUILD"
+            fi
+          fi
+
+          APK_NAME="SpendTrack-${TAG_NAME}.apk"
+          COMMIT_MSG=$(git log -1 --pretty=%B | head -n 10)
+          echo "base_version=${BASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF"
+            echo "Release ${TAG_NAME} (commit ${GITHUB_SHA::7}):"
+            echo ""
+            echo "${COMMIT_MSG}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build signed release APK
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.version.outputs.base_version }}" \
+            --build-number="${{ steps.version.outputs.build_number }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "${{ steps.version.outputs.apk_name }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: SpendTrack ${{ steps.version.outputs.tag_name }}
+          body: ${{ steps.version.outputs.notes }}
+          files: ${{ steps.version.outputs.apk_name }}
+          make_latest: true
